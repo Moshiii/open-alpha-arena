@@ -14,17 +14,10 @@ from sqlalchemy.orm import Session
 from database.models import Position, Account, AIDecisionLog
 from services.asset_calculator import calc_positions_value
 from services.news_feed import fetch_latest_news
+from services.ai_config_loader import ai_config
 
 
 logger = logging.getLogger(__name__)
-
-#  mode API keys that should be skipped
-DEMO_API_KEYS = {
-    "default-key-please-update-in-settings",
-    "default",
-    "",
-    None
-}
 
 SUPPORTED_SYMBOLS: Dict[str, str] = {
     "BTC": "Bitcoin",
@@ -34,11 +27,6 @@ SUPPORTED_SYMBOLS: Dict[str, str] = {
     "XRP": "Ripple",
     "BNB": "Binance Coin",
 }
-
-
-def _is_default_api_key(api_key: str) -> bool:
-    """Check if the API key is a default/placeholder key that should be skipped"""
-    return api_key in DEMO_API_KEYS
 
 
 def _get_portfolio_data(db: Session, account: Account) -> Dict:
@@ -67,11 +55,16 @@ def _get_portfolio_data(db: Session, account: Account) -> Dict:
 
 def call_ai_for_decision(account: Account, portfolio: Dict, prices: Dict[str, float]) -> Optional[Dict]:
     """Call AI model API to get trading decision"""
-    # Check if this is a default API key
-    if _is_default_api_key(account.api_key):
-        logger.info(f"Skipping AI trading for account {account.name} - using default API key")
+    # Get AI model configuration
+    if not account.ai_model_id:
+        logger.info(f"Skipping AI trading for account {account.name} - no AI model configured")
         return None
-    
+
+    model_config = ai_config.get_model_config(account.ai_model_id)
+    if not model_config:
+        logger.error(f"Invalid AI model ID '{account.ai_model_id}' for account {account.name}")
+        return None
+
     try:
         news_summary = fetch_latest_news()
         news_section = news_summary if news_summary else "No recent CoinJournal news available."
@@ -108,12 +101,12 @@ Rules:
 
         headers = {
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {account.api_key}"
+            "Authorization": f"Bearer {model_config.api_key}"
         }
-        
+
         # Use OpenAI-compatible chat completions format
         payload = {
-            "model": account.model,
+            "model": model_config.model,
             "messages": [
                 {
                     "role": "user",
@@ -121,14 +114,11 @@ Rules:
                 }
             ],
             "temperature": 0.7,
-            "max_tokens": 500
+            "max_tokens": 1000
         }
-        
-        # Construct API endpoint URL
-        # Remove trailing slash from base_url if present
-        base_url = account.base_url.rstrip('/')
-        # Use /chat/completions endpoint (OpenAI-compatible)
-        api_endpoint = f"{base_url}/chat/completions"
+
+        # Construct API endpoint URL (base_url already cleaned in config loader)
+        api_endpoint = f"{model_config.base_url}/chat/completions"
         
         # Retry logic for rate limiting
         max_retries = 3
@@ -171,8 +161,17 @@ Rules:
         
         # Extract text from OpenAI-compatible response format
         if "choices" in result and len(result["choices"]) > 0:
-            message = result["choices"][0].get("message", {})
-            text_content = message.get("content", "")
+            choice = result["choices"][0]
+            message = choice.get("message", {})
+            finish_reason = choice.get("finish_reason", "")
+            
+            # Check if response was truncated due to length limit
+            if finish_reason == "length":
+                logger.warning(f"AI response was truncated due to token limit. Consider increasing max_tokens.")
+                # Try to get content from reasoning field if available (some models put partial content there)
+                text_content = message.get("reasoning", "") or message.get("content", "")
+            else:
+                text_content = message.get("content", "")
             
             if not text_content:
                 logger.error(f"Empty content in AI response: {result}")
@@ -186,7 +185,57 @@ Rules:
             elif "```" in text_content:
                 text_content = text_content.split("```")[1].split("```")[0].strip()
             
-            decision = json.loads(text_content)
+            # Handle potential JSON parsing issues with escape sequences
+            try:
+                decision = json.loads(text_content)
+            except json.JSONDecodeError as parse_err:
+                # Try to fix common JSON issues
+                logger.warning(f"Initial JSON parse failed: {parse_err}")
+                logger.warning(f"Problematic content: {text_content[:200]}...")
+                
+                # Try to clean up the text content
+                cleaned_content = text_content
+                
+                # Replace problematic characters that might break JSON
+                cleaned_content = cleaned_content.replace('\n', ' ')
+                cleaned_content = cleaned_content.replace('\r', ' ')
+                cleaned_content = cleaned_content.replace('\t', ' ')
+                
+                # Handle unescaped quotes in strings by escaping them
+                import re
+                # Try a simpler approach to fix common JSON issues
+                # Replace smart quotes and em-dashes with regular equivalents
+                cleaned_content = cleaned_content.replace('"', '"').replace('"', '"')
+                cleaned_content = cleaned_content.replace(''', "'").replace(''', "'")
+                cleaned_content = cleaned_content.replace('–', '-').replace('—', '-')
+                cleaned_content = cleaned_content.replace('‑', '-')  # Non-breaking hyphen
+                
+                # Try parsing again
+                try:
+                    decision = json.loads(cleaned_content)
+                    logger.info("Successfully parsed JSON after cleanup")
+                except json.JSONDecodeError:
+                    # If still failing, try to extract just the essential parts
+                    logger.error("JSON parsing failed even after cleanup, attempting manual extraction")
+                    try:
+                        # Extract operation, symbol, and target_portion manually
+                        operation_match = re.search(r'"operation":\s*"([^"]+)"', text_content)
+                        symbol_match = re.search(r'"symbol":\s*"([^"]+)"', text_content)
+                        portion_match = re.search(r'"target_portion_of_balance":\s*([0-9.]+)', text_content)
+                        reason_match = re.search(r'"reason":\s*"([^"]*)', text_content)
+                        
+                        if operation_match and symbol_match and portion_match:
+                            decision = {
+                                "operation": operation_match.group(1),
+                                "symbol": symbol_match.group(1),
+                                "target_portion_of_balance": float(portion_match.group(1)),
+                                "reason": reason_match.group(1) if reason_match else "AI response parsing issue"
+                            }
+                            logger.info("Successfully extracted AI decision manually")
+                        else:
+                            raise json.JSONDecodeError("Could not extract required fields", text_content, 0)
+                    except Exception:
+                        raise parse_err  # Re-raise original error
             
             # Validate that decision is a dict with required structure
             if not isinstance(decision, dict):
@@ -261,20 +310,38 @@ def save_ai_decision(db: Session, account: Account, decision: Dict, portfolio: D
 
 
 def get_active_ai_accounts(db: Session) -> List[Account]:
-    """Get all active AI accounts that are not using default API key"""
+    """Get all active AI accounts that have valid AI model configuration"""
     accounts = db.query(Account).filter(
         Account.is_active == "true",
         Account.account_type == "AI"
     ).all()
-    
+
     if not accounts:
+        logger.warning("⚠ AI Trading Disabled: No AI accounts found in database")
         return []
-    
-    # Filter out default accounts
-    valid_accounts = [acc for acc in accounts if not _is_default_api_key(acc.api_key)]
-    
+
+    # Filter accounts with valid AI model configuration
+    valid_accounts = []
+    skipped_accounts = []
+
+    for acc in accounts:
+        if not acc.ai_model_id:
+            skipped_accounts.append(acc.name)
+        elif not ai_config.is_valid_model_id(acc.ai_model_id):
+            logger.error(f"Account {acc.name} has invalid AI model ID: {acc.ai_model_id}")
+            skipped_accounts.append(acc.name)
+        else:
+            valid_accounts.append(acc)
+
+    if skipped_accounts:
+        logger.warning(f"⚠ AI Trading Disabled for {len(skipped_accounts)} account(s): {', '.join(skipped_accounts)}")
+        logger.warning("  → Reason: No AI model configured or invalid AI model ID")
+        logger.warning("  → Action: Select an AI model in Settings to enable AI trading")
+
     if not valid_accounts:
-        logger.debug("No valid AI accounts found (all using default keys)")
+        logger.warning("⚠ AI Trading Disabled: No accounts with valid AI model configuration")
+        logger.warning("  → Please configure at least one account with an AI model in Settings")
         return []
-        
+
+    logger.info(f"✓ AI Trading Active: {len(valid_accounts)} account(s) with valid AI model configuration")
     return valid_accounts

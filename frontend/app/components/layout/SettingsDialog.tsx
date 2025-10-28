@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import toast from 'react-hot-toast'
 import {
   Dialog,
   DialogContent,
@@ -8,52 +9,40 @@ import {
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Trash2, Plus, Pencil } from 'lucide-react'
-import { 
-  getAccounts as getAccounts,
-  createAccount as createAccount,
-  updateAccount as updateAccount,
+import { Plus, Pencil } from 'lucide-react'
+import {
+  getAccounts,
+  createAccount,
+  updateAccount,
+  getAvailableModels,
   type TradingAccount,
   type TradingAccountCreate,
-  type TradingAccountUpdate
+  type TradingAccountUpdate,
+  type AIModel
 } from '@/lib/api'
 
 interface SettingsDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onAccountUpdated?: () => void  // Add callback for when account is updated
-}
-
-interface AIAccount extends TradingAccount {
-  model?: string
-  base_url?: string
-  api_key?: string
-}
-
-interface AIAccountCreate extends TradingAccountCreate {
-  model?: string
-  base_url?: string
-  api_key?: string
+  onAccountUpdated?: () => void
 }
 
 export default function SettingsDialog({ open, onOpenChange, onAccountUpdated }: SettingsDialogProps) {
-  const [accounts, setAccounts] = useState<AIAccount[]>([])
+  const [accounts, setAccounts] = useState<TradingAccount[]>([])
+  const [availableModels, setAvailableModels] = useState<AIModel[]>([])
   const [loading, setLoading] = useState(false)
   const [showAddForm, setShowAddForm] = useState(false)
   const [editingId, setEditingId] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [newAccount, setNewAccount] = useState<AIAccountCreate>({
-    name: '',
-    model: '',
-    base_url: '',
-    api_key: 'default-key-please-update-in-settings',
-  })
-  const [editAccount, setEditAccount] = useState<AIAccountCreate>({
-    name: '',
-    model: '',
-    base_url: '',
-    api_key: 'default-key-please-update-in-settings',
-  })
+
+  // Add mode state
+  const [name, setName] = useState('')
+  const [selectedModelId, setSelectedModelId] = useState('')
+  const [initialCapital, setInitialCapital] = useState('10000')
+
+  // Edit mode state
+  const [editName, setEditName] = useState('')
+  const [editCurrentCash, setEditCurrentCash] = useState('')
 
   const loadAccounts = async () => {
     try {
@@ -62,14 +51,26 @@ export default function SettingsDialog({ open, onOpenChange, onAccountUpdated }:
       setAccounts(data)
     } catch (error) {
       console.error('Failed to load accounts:', error)
+      toast.error('Failed to load accounts')
     } finally {
       setLoading(false)
+    }
+  }
+
+  const loadAvailableModels = async () => {
+    try {
+      const response = await getAvailableModels()
+      setAvailableModels(response.models || [])
+    } catch (error) {
+      console.error('Failed to load AI models:', error)
+      toast.error('Failed to load AI models')
     }
   }
 
   useEffect(() => {
     if (open) {
       loadAccounts()
+      loadAvailableModels()
       setError(null)
       setShowAddForm(false)
       setEditingId(null)
@@ -80,24 +81,43 @@ export default function SettingsDialog({ open, onOpenChange, onAccountUpdated }:
     try {
       setLoading(true)
       setError(null)
-      
-      if (!newAccount.name || !newAccount.name.trim()) {
+
+      if (!name || !name.trim()) {
         setError('Account name is required')
         setLoading(false)
         return
       }
-      
-      console.log('Creating account with data:', newAccount)
-      await createAccount(newAccount)
-      setNewAccount({ name: '', model: '', base_url: '', api_key: 'default-key-please-update-in-settings' })
+
+      if (!selectedModelId) {
+        setError('Please select an AI model')
+        setLoading(false)
+        return
+      }
+
+      const accountData: TradingAccountCreate = {
+        name: name.trim(),
+        ai_model_id: selectedModelId,
+        initial_capital: parseFloat(initialCapital) || 10000,
+        account_type: 'AI'
+      }
+
+      console.log('Creating account with data:', accountData)
+      await createAccount(accountData)
+
+      // Reset form
+      setName('')
+      setSelectedModelId('')
+      setInitialCapital('10000')
       setShowAddForm(false)
+
       await loadAccounts()
-      
-      // Notify parent component that account was created
+      toast.success('Account created successfully!')
       onAccountUpdated?.()
     } catch (error) {
       console.error('Failed to create account:', error)
-      setError(error instanceof Error ? error.message : 'Failed to create account')
+      const errorMessage = error instanceof Error ? error.message : 'Failed to create account'
+      setError(errorMessage)
+      toast.error(`Failed to create account: ${errorMessage}`)
     } finally {
       setLoading(false)
     }
@@ -105,50 +125,62 @@ export default function SettingsDialog({ open, onOpenChange, onAccountUpdated }:
 
   const handleUpdateAccount = async () => {
     if (!editingId) return
+
     try {
       setLoading(true)
       setError(null)
-      
-      if (!editAccount.name || !editAccount.name.trim()) {
+
+      if (!editName || !editName.trim()) {
         setError('Account name is required')
         setLoading(false)
         return
       }
-      
-      console.log('Updating account with data:', editAccount)
-      await updateAccount(editingId, editAccount)
+
+      const updateData: TradingAccountUpdate = {
+        name: editName.trim(),
+        current_cash: parseFloat(editCurrentCash)
+      }
+
+      console.log('Updating account with data:', updateData)
+      await updateAccount(editingId, updateData)
+
       setEditingId(null)
-      setEditAccount({ name: '', model: '', base_url: '', api_key: '' })
+      setEditName('')
+      setEditCurrentCash('')
+
       await loadAccounts()
-      
-      // Notify parent component that account was updated
+      toast.success('Account updated successfully!')
       onAccountUpdated?.()
     } catch (error) {
       console.error('Failed to update account:', error)
-      setError(error instanceof Error ? error.message : 'Failed to update account')
+      const errorMessage = error instanceof Error ? error.message : 'Failed to update account'
+      setError(errorMessage)
+      toast.error(`Failed to update account: ${errorMessage}`)
     } finally {
       setLoading(false)
     }
   }
 
-  const startEdit = (account: AIAccount) => {
+  const startEdit = (account: TradingAccount) => {
     setEditingId(account.id)
-    setEditAccount({
-      name: account.name,
-      model: account.model || '',
-      base_url: account.base_url || '',
-      api_key: account.api_key || '',
-    })
+    setEditName(account.name)
+    setEditCurrentCash(account.current_cash?.toString() || '0')
   }
 
   const cancelEdit = () => {
     setEditingId(null)
-    setEditAccount({ name: '', model: '', base_url: '', api_key: 'default-key-please-update-in-settings' })
+    setEditName('')
+    setEditCurrentCash('')
+    setError(null)
+  }
+
+  const getSelectedModel = () => {
+    return availableModels.find(m => m.id === selectedModelId)
   }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[600px]">
+      <DialogContent className="sm:max-w-[600px] max-h-[90vh] overflow-hidden flex flex-col">
         <DialogHeader>
           <DialogTitle>Account Management</DialogTitle>
           <DialogDescription>
@@ -157,12 +189,12 @@ export default function SettingsDialog({ open, onOpenChange, onAccountUpdated }:
         </DialogHeader>
 
         {error && (
-          <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded">
+          <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded text-sm">
             {error}
           </div>
         )}
 
-        <div className="space-y-6">
+        <div className="space-y-6 overflow-y-auto flex-1 pr-2">
           {/* Existing Accounts */}
           <div className="space-y-4">
             <div className="flex items-center justify-between">
@@ -185,34 +217,37 @@ export default function SettingsDialog({ open, onOpenChange, onAccountUpdated }:
                   <div key={account.id} className="border rounded-lg p-4">
                     {editingId === account.id ? (
                       <div className="space-y-3">
-                        <div className="grid grid-cols-2 gap-3">
-                          <Input
-                            placeholder="Account name"
-                            value={editAccount.name || ''}
-                            onChange={(e) => setEditAccount({ ...editAccount, name: e.target.value })}
-                          />
-                          <Input
-                            placeholder="Model"
-                            value={editAccount.model || ''}
-                            onChange={(e) => setEditAccount({ ...editAccount, model: e.target.value })}
-                          />
+                        <Input
+                          placeholder="Account name"
+                          value={editName}
+                          onChange={(e) => setEditName(e.target.value)}
+                          className="text-sm"
+                        />
+                        <Input
+                          type="number"
+                          step="0.01"
+                          placeholder="Current cash"
+                          value={editCurrentCash}
+                          onChange={(e) => setEditCurrentCash(e.target.value)}
+                          className="text-sm"
+                        />
+                        <div className="text-sm p-3 bg-gray-50 rounded border">
+                          <div className="font-semibold text-gray-700 mb-1">AI Model (read-only)</div>
+                          <div className="text-gray-600">
+                            {account.model ? (
+                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
+                                {account.model}
+                              </span>
+                            ) : (
+                              <span className="text-gray-400">No model configured</span>
+                            )}
+                          </div>
                         </div>
-                        <Input
-                          placeholder="Base URL"
-                          value={editAccount.base_url || ''}
-                          onChange={(e) => setEditAccount({ ...editAccount, base_url: e.target.value })}
-                        />
-                        <Input
-                          placeholder="API Key"
-                          type="password"
-                          value={editAccount.api_key || ''}
-                          onChange={(e) => setEditAccount({ ...editAccount, api_key: e.target.value })}
-                        />
                         <div className="flex gap-2">
                           <Button onClick={handleUpdateAccount} disabled={loading} size="sm">
-                            Save
+                            {loading ? 'Saving...' : 'Save'}
                           </Button>
-                          <Button onClick={cancelEdit} variant="outline" size="sm">
+                          <Button onClick={cancelEdit} variant="outline" size="sm" disabled={loading}>
                             Cancel
                           </Button>
                         </div>
@@ -222,16 +257,17 @@ export default function SettingsDialog({ open, onOpenChange, onAccountUpdated }:
                         <div className="space-y-1 flex-1">
                           <div className="font-medium">{account.name}</div>
                           <div className="text-sm text-muted-foreground">
-                            {account.model ? `Model: ${account.model}` : 'No model configured'}
+                            {account.model ? (
+                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
+                                {account.model}
+                              </span>
+                            ) : (
+                              <span>No model configured</span>
+                            )}
                           </div>
                           {account.base_url && (
-                            <div className="text-sm text-muted-foreground truncate">
-                              Base URL: {account.base_url}
-                            </div>
-                          )}
-                          {account.api_key && (
-                            <div className="text-sm text-muted-foreground">
-                              API Key: {'*'.repeat(Math.max(0, (account.api_key?.length || 0) - 4))}{account.api_key?.slice(-4) || '****'}
+                            <div className="text-xs text-muted-foreground truncate">
+                              Endpoint: {account.base_url}
                             </div>
                           )}
                           <div className="text-sm text-muted-foreground">
@@ -260,36 +296,65 @@ export default function SettingsDialog({ open, onOpenChange, onAccountUpdated }:
             <div className="space-y-4 border-t pt-4">
               <h3 className="text-lg font-medium">Add New Account</h3>
               <div className="space-y-3">
-                <div className="grid grid-cols-2 gap-3">
+                <Input
+                  placeholder="Account name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  className="text-sm"
+                />
+
+                <div className="space-y-2">
+                  <label className="text-sm font-medium text-gray-700">AI Model</label>
+                  <select
+                    value={selectedModelId}
+                    onChange={(e) => setSelectedModelId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="">Select an AI model</option>
+                    {availableModels.map((model) => (
+                      <option key={model.id} value={model.id}>
+                        {model.display_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {selectedModelId && getSelectedModel() && (
+                  <div className="text-sm p-3 bg-gray-50 rounded border space-y-1">
+                    <div className="text-gray-600">
+                      <span className="font-semibold">Model:</span> {getSelectedModel()?.model}
+                    </div>
+                    <div className="text-gray-600 truncate">
+                      <span className="font-semibold">Endpoint:</span> {getSelectedModel()?.base_url}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <label className="text-sm font-medium text-gray-700">Initial Capital</label>
                   <Input
-                    placeholder="Account name"
-                    value={newAccount.name || ''}
-                    onChange={(e) => setNewAccount({ ...newAccount, name: e.target.value })}
-                  />
-                  <Input
-                    placeholder="Model (e.g., gpt-4)"
-                    value={newAccount.model || ''}
-                    onChange={(e) => setNewAccount({ ...newAccount, model: e.target.value })}
+                    type="number"
+                    step="0.01"
+                    placeholder="10000"
+                    value={initialCapital}
+                    onChange={(e) => setInitialCapital(e.target.value)}
+                    className="text-sm"
                   />
                 </div>
-                <Input
-                  placeholder="Base URL (e.g., https://api.openai.com/v1)"
-                  value={newAccount.base_url || ''}
-                  onChange={(e) => setNewAccount({ ...newAccount, base_url: e.target.value })}
-                />
-                <Input
-                  placeholder="API Key"
-                  type="password"
-                  value={newAccount.api_key || ''}
-                  onChange={(e) => setNewAccount({ ...newAccount, api_key: e.target.value })}
-                />
+
                 <div className="flex gap-2">
                   <Button onClick={handleCreateAccount} disabled={loading}>
-                    Create Account
+                    {loading ? 'Creating...' : 'Create Account'}
                   </Button>
-                  <Button 
-                    onClick={() => setShowAddForm(false)} 
+                  <Button
+                    onClick={() => {
+                      setShowAddForm(false)
+                      setName('')
+                      setSelectedModelId('')
+                      setInitialCapital('10000')
+                    }}
                     variant="outline"
+                    disabled={loading}
                   >
                     Cancel
                   </Button>
